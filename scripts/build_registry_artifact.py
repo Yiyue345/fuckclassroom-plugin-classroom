@@ -31,8 +31,9 @@ ROOT_FILES = (
     "downloads.py",
     "requirements.txt",
     "README.md",
+    "desktop.py", "queries.py", "recording.py",
 )
-TREE_DIRS = ("templates", "static")
+TREE_DIRS = ("templates", "static", "ui",)
 
 
 def validate_manifest(manifest: dict[str, object], version: str) -> None:

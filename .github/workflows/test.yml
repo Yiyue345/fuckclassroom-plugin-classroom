@@ -2,7 +2,7 @@ name: Test plugin
 
 on:
   push:
-    branches: ["main", "plugin-management"]
+    branches: ["main", "plugin-management", "tauri-migration"]
   pull_request:
   workflow_dispatch:
 
@@ -42,11 +42,11 @@ jobs:
               "optional": False,
           }]
           assert SpecifierSet(data["app_requires"]).contains(
-              Version("0.2.0.dev0"), prereleases=True
+              Version("0.3.0"), prereleases=True
           )
 
       - name: Check Python syntax
-        run: python -m compileall -q __init__.py plugin.py accounts.py lifecycle.py routes.py services.py settings_context.py worker.py client.py semester_sync.py downloads.py scripts/build_registry_artifact.py
+        run: python -m compileall -q __init__.py plugin.py accounts.py lifecycle.py routes.py services.py settings_context.py worker.py client.py semester_sync.py downloads.py scripts/build_registry_artifact.py desktop.py queries.py recording.py
 
       - name: Reject host Classroom implementation imports
         shell: bash
@@ -78,15 +78,15 @@ jobs:
       - name: Smoke-build Registry v1 artifact
         shell: bash
         run: |
-          python scripts/build_registry_artifact.py 0.1.0-ci.0
-          sha256sum -c classroom-0.1.0-ci.0.zip.sha256
+          python scripts/build_registry_artifact.py 0.3.0-ci.0
+          sha256sum -c classroom-0.3.0-ci.0.zip.sha256
           python - <<'PY'
           import json
           import zipfile
 
-          with zipfile.ZipFile("classroom-0.1.0-ci.0.zip") as archive:
+          with zipfile.ZipFile("classroom-0.3.0-ci.0.zip") as archive:
               assert "plugin.json" in archive.namelist()
               assert "classroom/plugin.json" not in archive.namelist()
               manifest = json.loads(archive.read("plugin.json"))
-              assert manifest["version"] == "0.1.0-ci.0"
+              assert manifest["version"] == "0.3.0-ci.0"
           PY

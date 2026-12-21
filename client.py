@@ -6,14 +6,14 @@ import threading
 import time
 import uuid
 import zipfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from http.cookiejar import Cookie, CookieJar
 from pathlib import Path
 from typing import Any, Callable
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlencode, urljoin, urlparse
-from urllib.request import HTTPCookieProcessor, Request, build_opener
+from urllib.parse import quote, unquote, urlencode, urljoin, urlparse
+from urllib.request import HTTPRedirectHandler, HTTPCookieProcessor, Request, build_opener
 
 from fuckclassroom.core.atomic import atomic_write_text
 from fuckclassroom.core.cache import JsonCache
@@ -40,6 +40,18 @@ _QR_DEVICE_LOCK = threading.Lock()
 
 class ClassroomClientError(PluginServiceError):
     pass
+
+
+class _AssetRedirectHandler(HTTPRedirectHandler):
+    def __init__(self, allowed_url: Callable[[str], bool], error_message: str) -> None:
+        self.allowed_url = allowed_url
+        self.error_message = error_message
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not self.allowed_url(newurl):
+            fp.close()
+            raise ClassroomClientError(self.error_message)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 @dataclass(frozen=True)
@@ -100,6 +112,7 @@ class Lesson:
 class CourseDetail:
     course: Course
     lessons: list[Lesson]
+    needs_refresh: bool = False
 
 
 @dataclass(frozen=True)
@@ -201,7 +214,7 @@ class ClassroomClient:
             payload = self._get_json(COURSE_LIST_PATH, params)
             self.cache.set(cache_name, payload)
         else:
-            payload = self._get_json_cached(cache_name, COURSE_LIST_PATH, params)
+            payload = self._get_json_cached(cache_name, COURSE_LIST_PATH, params, max_age_seconds=600)
         result = self._result(payload)
         rows = result.get("data", [])
         selected_term = term
@@ -212,16 +225,26 @@ class ClassroomClient:
         return [self._course_from_row(row) for row in rows]
 
     def get_course_detail(self, course_id: str) -> CourseDetail:
-        payload = self._get_json_cached(
-            f"course_detail_{course_id}",
-            COURSE_DETAIL_PATH.format(course_id=course_id),
+        key = f"course_detail_{course_id}"
+        cached, age = self.cache.get_with_age(key)
+        if cached is None:
+            return self.refresh_course_detail(course_id)
+        detail = self._course_detail_from_payload(cached)
+        now = datetime.now().strftime("%Y-%m-%d %H:%M")
+        missing_recording = any(
+            lesson.end_at and lesson.end_at <= now
+            and not any(r.kind == "video" and r.url for r in lesson.resources)
+            for lesson in detail.lessons
         )
-        return self._course_detail_from_payload(payload)
+        return replace(detail, needs_refresh=age >= 60 or missing_recording)
 
     def refresh_course_detail(self, course_id: str) -> CourseDetail:
         payload = self._get_json(COURSE_DETAIL_PATH.format(course_id=course_id))
+        detail = self._course_detail_from_payload(payload)
+        if detail.course.id != course_id:
+            raise ClassroomClientError("返回的课程与所选课程不符")
         self.cache.set(f"course_detail_{course_id}", payload)
-        return self._course_detail_from_payload(payload)
+        return detail
 
     def list_current_live_lessons(self, courses: list[Course]) -> list[LiveLesson]:
         if not courses:
@@ -380,12 +403,14 @@ class ClassroomClient:
     def download_live_media(self, url: str, *, max_bytes: int = 32 * 1024 * 1024) -> tuple[bytes, str]:
         if not _is_allowed_live_media_url(url):
             raise ClassroomClientError("不允许代理该媒体地址")
-        return self._download_live_asset(url, max_bytes=max_bytes)
+        return self._download_live_asset(url, max_bytes=max_bytes, allowed_url=_is_allowed_live_media_url)
 
     def download_live_ppt_image(self, url: str) -> tuple[bytes, str]:
-        if not _is_allowed_classroom_asset(url, "/play/"):
+        if not is_allowed_live_ppt_image_url(url):
             raise ClassroomClientError("不允许代理该课件图片地址")
-        return self._download_live_asset(url, max_bytes=12 * 1024 * 1024)
+        return self._download_live_asset(
+            url, max_bytes=12 * 1024 * 1024, allowed_url=is_allowed_live_ppt_image_url,
+        )
 
     def get_qr_device_id(self) -> str:
         """Return a stable, locally generated device id for the signed-in account."""
@@ -552,9 +577,14 @@ class ClassroomClient:
             return ""
         return _changke_session_from_state(storage_state)
 
-    def _download_live_asset(self, url: str, *, max_bytes: int) -> tuple[bytes, str]:
+    def _download_live_asset(
+        self, url: str, *, max_bytes: int, allowed_url: Callable[[str], bool],
+    ) -> tuple[bytes, str]:
         request = Request(url, headers=_request_headers("*/*"))
-        opener = build_opener(HTTPCookieProcessor(self._cookie_jar()))
+        opener = build_opener(
+            _AssetRedirectHandler(allowed_url, "不允许跳转到该直播资源地址"),
+            HTTPCookieProcessor(self._cookie_jar()),
+        )
         try:
             with opener.open(request, timeout=30) as response:
                 content = response.read(max_bytes + 1)
@@ -842,9 +872,11 @@ class ClassroomClient:
         cache_name: str,
         path: str,
         params: dict[str, str] | None = None,
+        *,
+        max_age_seconds: int | None = None,
     ) -> dict[str, Any]:
-        cached = self.cache.get(cache_name)
-        if cached is not None:
+        cached, age = self.cache.get_with_age(cache_name)
+        if cached is not None and (max_age_seconds is None or age < max_age_seconds):
             return cached
         payload = self._get_json(path, params)
         self.cache.set(cache_name, payload)
@@ -1160,6 +1192,10 @@ def is_allowed_live_media_url(url: str) -> bool:
     return _is_allowed_classroom_asset(url, "/pgc/")
 
 
+def is_allowed_live_ppt_image_url(url: str) -> bool:
+    return _is_allowed_classroom_asset(url, "/play/")
+
+
 def rewrite_live_playlist(content: str, source_url: str, proxy_path: str = "/api/live/media") -> str:
     """Rewrite every HLS child URI through the restricted local media proxy."""
 
@@ -1187,6 +1223,7 @@ def _is_allowed_classroom_asset(url: str, path_prefix: str) -> bool:
         port = parsed.port
     except ValueError:
         return False
+    path = unquote(parsed.path)
     return (
         parsed.scheme == "https"
         and parsed.hostname == "classroom.guet.edu.cn"
@@ -1194,6 +1231,8 @@ def _is_allowed_classroom_asset(url: str, path_prefix: str) -> bool:
         and not parsed.username
         and not parsed.password
         and parsed.path.startswith(path_prefix)
+        and "\\" not in path
+        and not {".", ".."}.intersection(path.split("/"))
     )
 
 
@@ -1211,6 +1250,8 @@ def _http_error_message(exc: HTTPError) -> str:
         message = payload.get("message") or payload.get("msg")
         if message:
             return str(message)
+    if "访问策略禁止您访问该网站" in body or "没有权限访问相应的资源" in body:
+        return "访问被平台策略拦截（HTTP 403），当前网络或 IP 暂时无法访问课程平台，请切换网络或稍后再试"
     if "wengine-auth-failed" in body or "访问出错 - 403" in body:
         return "平台认证失败或登录会话已失效，请重新登录后再试"
     reason = exc.reason or "平台拒绝了请求"
