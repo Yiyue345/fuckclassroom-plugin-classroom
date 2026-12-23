@@ -44,6 +44,7 @@ def clear_session(context: PluginContext):
 
 def build_plugin() -> PluginSpec:
     return PluginSpec(
+        requires=("core_ui",),
         id="classroom",
         ui_assets=(
             UIAsset("downloads.js?v=20260928-1", pages=("downloads", "lesson_outputs")),

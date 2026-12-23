@@ -8,12 +8,12 @@ FuckClassroom 的独立课程录播插件，插件 ID 为 `classroom`。
 - 课程课次、直播状态、回放与 PPT 查看
 - 直播 HLS / PPT 代理
 - 课程资源与本地下载文件管理
-- 课程录播登录与会话恢复
+- 课程录播登录与会话恢复。任务进度通过本地 `/session` 接口读取，轮询时不请求学校直播列表。
 - 向其他插件提供 `classroom_client`、`semester_sync` 等基础服务
 
 ## 兼容性
 
-- FuckClassroom: `>=0.1,<0.3`
+- FuckClassroom: `>=0.3.0.dev0`
 - Plugin API: `1`
 - Required host plugin: `core_ui`
 - Python dependency: `playwright>=1.45`
