@@ -46,7 +46,7 @@ jobs:
           )
 
       - name: Check Python syntax
-        run: python -m compileall -q __init__.py plugin.py accounts.py lifecycle.py routes.py services.py settings_context.py worker.py client.py semester_sync.py downloads.py scripts/build_registry_artifact.py desktop.py queries.py recording.py
+        run: python -m compileall -q __init__.py plugin.py accounts.py lifecycle.py routes.py services.py settings_context.py worker.py client.py semester_sync.py downloads.py scripts/build_registry_artifact.py desktop.py queries.py recording.py cache_reader.py
 
       - name: Reject host Classroom implementation imports
         shell: bash

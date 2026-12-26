@@ -28,6 +28,7 @@ ROOT_FILES = (
     "worker.py",
     "client.py",
     "semester_sync.py",
+    "cache_reader.py",
     "downloads.py",
     "requirements.txt",
     "README.md",
